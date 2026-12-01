@@ -1,0 +1,10 @@
+# Local notes and settings for Claude Code — not published
+CLAUDE.md
+.claude/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+node_modules/
