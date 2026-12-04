@@ -21,7 +21,7 @@ Requires BetterDiscord 1.14 or newer.
 | --- | --- |
 | High quality screen sharing (1080p / Source, 60 FPS and more) | `streamBypass.ts`, `goLiveModal.tsx` |
 | Custom stream and camera bitrate (min / target / max) and voice bitrate | `streamBypass.ts` |
-| Quick quality switcher in the Go Live modal, with presets from 1080p to 4K and up to 360 FPS | `goLiveModal.tsx` |
+| Quick quality switcher in the Go Live modal: resolution up to 4K, frame rate up to 360 FPS, bitrates | `goLiveModal.tsx` |
 | Hide the Nitro upsell in the Go Live modal | `goLiveModal.tsx` |
 | Force a video codec (AV1 / H.265 / H.264 / VP8) | `videoCodecs.ts` |
 | Stream sharpening: a slider in the stream context menu, remembered per user | `sharpenStreams.tsx`, `streamContext.tsx` |
@@ -42,8 +42,9 @@ Don't run it together with YABDP4Nitro. Both patch the same Discord functions.
 ## Usage
 
 - Open the **Go Live** modal. A shield button appears in its footer and opens the quality
-  settings: resolution, FPS, bitrates and presets. Click **Apply**. If you're already
-  streaming, bitrate changes take effect immediately.
+  settings. Pick a resolution and frame rate, or type any other value into the field next to
+  them. Set the bitrates (an empty field means Discord's default) and click **Apply**. If
+  you're already streaming, bitrate changes take effect immediately.
 - Discord loads the Go Live modal lazily, so the button appears from the **first** time you
   open it in a session.
 - Stream sharpening: enable it under *Advanced*, then right-click someone's stream and use

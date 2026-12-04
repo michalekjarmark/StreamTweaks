@@ -137,23 +137,129 @@ const modulesByFilter = {
 	"src:backgroundKey,onForceIdle": pipModule,
 };
 
+// Go Live modal context hook: the plugin finds it by the ".useContext" string in its source.
+const dispatched = [];
+function useGoLiveContext() {
+	// .useContext
+	return [{}, (action) => dispatched.push(action)];
+}
+
+const streamingSettings = { state: { resolution: 720, fps: 30, soundshareEnabled: true }, initialized: [] };
+const ApplicationStreamingSettingsStore = {
+	getState: () => streamingSettings.state,
+	initialize(next) {
+		streamingSettings.state = next;
+		streamingSettings.initialized.push(next);
+	},
+};
+
+const liveStream = new VoiceConnection("stream");
+liveStream.streamUserId = "me";
+const MediaEngineStore = { getMediaEngine: () => ({ connections: new Map([["live", liveStream]]) }) };
+
+/* ---------- tiny renderer: function components with useState / useEffect ---------- */
+let currentHooks = null;
+const ReactMock = {
+	createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+	useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+	useState(initial) {
+		const hooks = currentHooks;
+		const i = hooks.index++;
+		if (!(i in hooks.slots)) hooks.slots[i] = typeof initial === "function" ? initial() : initial;
+		const setState = (next) => {
+			hooks.slots[i] = typeof next === "function" ? next(hooks.slots[i]) : next;
+			hooks.root.dirty = true;
+		};
+		return [hooks.slots[i], setState];
+	},
+	useEffect(effect, deps) {
+		const hooks = currentHooks;
+		const i = hooks.index++;
+		const prev = hooks.slots[i];
+		if (!prev || !deps || deps.some((dep, j) => !Object.is(dep, prev[j]))) {
+			hooks.slots[i] = deps;
+			hooks.root.effects.push(effect);
+		}
+	},
+};
+
+function createRoot(element) {
+	const root = { instances: new Map(), effects: [], dirty: false };
+	const renderNode = (node, path) => {
+		if (node == null || typeof node === "boolean") return null;
+		if (typeof node !== "object") return node;
+		if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}[${child?.props?.key ?? i}]`));
+		if (typeof node.type === "function") {
+			const id = `${path}<${node.type.name}>`;
+			if (!root.instances.has(id)) root.instances.set(id, { slots: [], root });
+			const hooks = root.instances.get(id);
+			hooks.index = 0;
+			const previous = currentHooks;
+			currentHooks = hooks;
+			try {
+				return renderNode(node.type(node.props), id);
+			} finally {
+				currentHooks = previous;
+			}
+		}
+		return { type: node.type, props: { ...node.props, children: renderNode(node.props.children, `${path}/${node.type}`) } };
+	};
+	root.render = () => {
+		for (let pass = 0; pass < 10; pass++) {
+			root.dirty = false;
+			const tree = renderNode(element, "");
+			root.effects.splice(0).forEach((effect) => effect());
+			if (!root.dirty) return tree;
+		}
+		throw new Error("Render loop");
+	};
+	root.act = (fn) => {
+		fn();
+		return root.render();
+	};
+	return root;
+}
+
+const findAll = (node, predicate, out = []) => {
+	if (Array.isArray(node)) node.forEach((child) => findAll(child, predicate, out));
+	else if (node && typeof node === "object") {
+		if (predicate(node)) out.push(node);
+		findAll(node.props?.children, predicate, out);
+	}
+	return out;
+};
+const textOf = (node) =>
+	Array.isArray(node)
+		? node.map(textOf).join("")
+		: node && typeof node === "object"
+			? textOf(node.props?.children)
+			: node == null || typeof node === "boolean"
+				? ""
+				: String(node);
+
 /* ---------- mocked BdApi ---------- */
 const savedData = {};
 const toasts = [];
+const modals = [];
+const styles = { css: null };
 
 function BdApi() {
 	return {
-		React: {
-			createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
-			useSyncExternalStore: () => 0,
-		},
+		React: ReactMock,
 		Webpack: {
 			Filters,
-			Stores: { UserStore: { getCurrentUser: () => ({ id: "me" }) } },
+			Stores: {
+				UserStore: { getCurrentUser: () => ({ id: "me" }) },
+				ApplicationStreamingSettingsStore,
+				MediaEngineStore,
+			},
 			waitForModule: async (filter) => modulesByFilter[filter.tag],
 			getBySource: (source) =>
 				source === "canStreamWithSettings" ? { declarations: validatorDeclarations } : null,
-			getModule: () => null,
+			getModule: (filter, options) =>
+				filter.tag === "src:GQgGHISKZ5aYqYeYhX9isDUHGw" && options?.raw
+					? { declarations: { a: null, b: useGoLiveContext } }
+					: null,
 			getMangled: (filter) =>
 				filter.tag === "src:getCodecOptions" ? { Connection: CodecConnection } : undefined,
 			getByKeys: () => null,
@@ -161,8 +267,12 @@ function BdApi() {
 		},
 		UI: {
 			showToast: (message) => toasts.push(message),
-			showConfirmationModal: () => {},
+			showConfirmationModal: (...args) => modals.push(args),
 			buildSettingsPanel: (config) => config,
+		},
+		DOM: {
+			addStyle: (css) => (styles.css = css),
+			removeStyle: () => (styles.css = null),
 		},
 		Components: { Button: "Button", SwitchInput: "SwitchInput", NumberInput: "NumberInput" },
 		ContextMenu: { patch: () => () => {}, Item: "Item" },
@@ -252,6 +362,74 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 30));
 	assert.ok(!buttons.some((b) => b?.type?.toString?.() === "pill"), "pill removed");
 	assert.ok(buttons.some((b) => b?.props?.key === "streamtweaks-quality-button"), "quality button added");
 
+	// 4b. quality modal: open it from the button, edit the values, apply
+	assert.ok(styles.css?.includes(".streamtweaks-segment"), "modal styles are injected on start");
+	const qualityButton = buttons.find((b) => b?.props?.key === "streamtweaks-quality-button");
+	findAll(createRoot(qualityButton).render(), (n) => n.type === "Button")[0].props.onClick();
+	assert.strictEqual(modals.length, 1, "quality modal opened");
+	const [modalTitle, modalContent, modalOptions] = modals[0];
+	assert.strictEqual(modalTitle, "Stream quality");
+
+	const modal = createRoot(modalContent);
+	let tree = modal.render();
+	const segment = (label) => findAll(tree, (n) => n.props?.role === "radio" && textOf(n) === label)[0];
+	const checked = (label) => segment(label).props["aria-checked"];
+	const input = (key) => findAll(tree, (n) => n.type === "input" && n.props.id === `streamtweaks-quality-${key}`)[0];
+	const type = (key, text) => (tree = modal.act(() => input(key).props.onChange({ target: { value: text } })));
+
+	// values from step 1: 1440p 60, custom bitrate on, 2000 / 6000 / 10000, voice 64
+	assert.strictEqual(checked("1440p"), true, "current resolution is highlighted");
+	assert.strictEqual(checked("60"), true, "current FPS is highlighted");
+	assert.strictEqual(input("minBitrate").props.value, "2000");
+	assert.strictEqual(input("minBitrate").props.disabled, false);
+
+	tree = modal.act(() => segment("144").props.onClick());
+	assert.strictEqual(checked("144"), true);
+	assert.strictEqual(checked("60"), false);
+	assert.strictEqual(input("CustomFPS").props.value, "144", "segment click updates the field");
+
+	tree = modal.act(() => segment("480p").props.onClick());
+	assert.strictEqual(input("CustomResolution").props.value, "480");
+	type("CustomResolution", "1080");
+	assert.strictEqual(checked("1080p"), true, "typing updates the segments");
+	type("CustomResolution", "1600");
+	assert.ok(["480p", "720p", "1080p", "1440p", "4K"].every((l) => checked(l) === false), "custom value: no segment");
+	type("CustomResolution", "");
+	assert.strictEqual(input("CustomResolution").props.value, "", "the field may be empty while typing");
+	tree = modal.act(() => input("CustomResolution").props.onBlur());
+	assert.strictEqual(input("CustomResolution").props.value, "1600", "blur restores the last valid value");
+
+	type("maxBitrate", "25 000k");
+	assert.strictEqual(input("maxBitrate").props.value, "25000", "non-digits are dropped");
+	type("minBitrate", "");
+	assert.strictEqual(input("minBitrate").props.placeholder, "Auto", "empty bitrate = Discord's default");
+
+	const toggle = () => findAll(tree, (n) => n.type === "SwitchInput")[0];
+	tree = modal.act(() => toggle().props.onChange(false));
+	assert.strictEqual(input("maxBitrate").props.disabled, true, "bitrate fields follow the toggle");
+	tree = modal.act(() => toggle().props.onChange(true));
+	assert.strictEqual(input("maxBitrate").props.disabled, false);
+
+	assert.strictEqual(savedData.settings.CustomFPS, 60, "nothing is saved before Apply");
+	modalOptions.onConfirm();
+	const saved = savedData.settings;
+	assert.deepStrictEqual(
+		[saved.CustomResolution, saved.CustomFPS, saved.minBitrate, saved.targetBitrate, saved.maxBitrate],
+		[1600, 144, -1, 6000, 25000]
+	);
+	assert.ok(dispatched.some((a) => a.type === "set_fps" && a.fps === 144), "FPS sent to the Go Live modal");
+	assert.deepStrictEqual(streamingSettings.initialized.at(-1), {
+		resolution: 1600,
+		fps: 144,
+		preset: 3,
+		soundshareEnabled: true,
+	});
+	assert.deepStrictEqual(
+		liveStream.golive,
+		{ bitrateMax: 25000000, bitrateMin: null, bitrateTarget: 6000000 },
+		"active stream picks up the new bitrate"
+	);
+
 	// 5. sharpening: off by default, then on
 	assert.strictEqual(tileMemo.type({ userId: "u1" }).props.children.length, 1);
 	set("sharpenStreams", true);
@@ -263,6 +441,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 	// 6. stop() restores the originals
 	plugin.stop();
+	assert.strictEqual(styles.css, null, "styles are removed on stop");
 	assert.strictEqual(settingsAllowedModule.areStreamSettingsAllowed(), "original-allowed");
 	assert.strictEqual(new CodecConnection().getCodecOptions().videoEncoder, "H264");
 

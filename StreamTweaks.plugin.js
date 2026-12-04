@@ -2,7 +2,7 @@
  * @name StreamTweaks
  * @author michalekjarmark (original code: Riolubruh & YABDP4Nitro contributors)
  * @authorLink https://github.com/michalekjarmark
- * @version 1.0.0
+ * @version 1.1.0
  * @description Enhanced screen sharing: unlocked stream quality, custom resolution/FPS/bitrate, a quick quality switcher in the Go Live modal, forced video codec and stream sharpening.
  * @source https://github.com/michalekjarmark/StreamTweaks
  * @updateUrl https://raw.githubusercontent.com/michalekjarmark/StreamTweaks/main/StreamTweaks.plugin.js
@@ -47,7 +47,8 @@
  *  - fixed: turning off "High quality screen sharing" no longer blocks Discord's own stream settings;
  *  - added null-safety guards, a module status view and a custom bitrate toggle in the quality modal;
  *  - replaced the self-updater and added a watcher for upstream changes;
- *  - renamed the plugin, settings and UI text; changed the quality presets (added 144/240/360 FPS).
+ *  - renamed the plugin, settings and UI text; changed the quality presets (added 144/240/360 FPS);
+ *  - redesigned the quality modal: resolution and frame rate pickers with free input, grouped bitrate fields.
  *
  * StreamTweaks is distributed under the Open Software License 3.0 (see LICENSE.md).
  * By installing, using or distributing it you agree to the terms of that license.
@@ -70,7 +71,7 @@
 "use strict";
 
 const NAME = "StreamTweaks";
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 // Raw URL of this file in its repository. Empty = self-update disabled.
 const UPDATE_URL = "https://raw.githubusercontent.com/michalekjarmark/StreamTweaks/main/StreamTweaks.plugin.js";
@@ -387,80 +388,365 @@ function QualityButton() {
 	);
 }
 
-// Frame rates above 60 are passed to Discord as-is; whether they are honoured depends on
-// Discord's encoder, the GPU and the refresh rate of the captured screen.
-const QUALITY_PRESETS = [
-	{ label: "4K 60", values: { CustomResolution: 2160, CustomFPS: 60 } },
-	{ label: "1440p 60", values: { CustomResolution: 1440, CustomFPS: 60 } },
-	{ label: "1440p 144", values: { CustomResolution: 1440, CustomFPS: 144 } },
-	{ label: "1440p 240", values: { CustomResolution: 1440, CustomFPS: 240 } },
-	{ label: "1440p 360", values: { CustomResolution: 1440, CustomFPS: 360 } },
-	{ label: "1080p 60", values: { CustomResolution: 1080, CustomFPS: 60 } },
-	{ label: "1080p 144", values: { CustomResolution: 1080, CustomFPS: 144 } },
-	{ label: "Text (1440p 15)", values: { CustomResolution: 1440, CustomFPS: 15 } },
+// Quick picks in the quality modal. Any other value can be typed in. Frame rates above 60 are
+// passed to Discord as-is; whether they are honoured depends on Discord's encoder, the GPU and
+// the refresh rate of the captured screen.
+const RESOLUTION_OPTIONS = [
+	{ value: 480, label: "480p" },
+	{ value: 720, label: "720p" },
+	{ value: 1080, label: "1080p" },
+	{ value: 1440, label: "1440p" },
+	{ value: 2160, label: "4K" },
+];
+const FPS_OPTIONS = [15, 30, 60, 120, 144, 240, 360].map((value) => ({ value, label: String(value) }));
+
+// Settings edited in the quality modal. Bitrates use -1 for "Discord's default" (shown as an empty field).
+const QUALITY_KEYS = [
+	"CustomResolution",
+	"CustomFPS",
+	"CustomBitrateEnabled",
+	"minBitrate",
+	"targetBitrate",
+	"maxBitrate",
+	"voiceBitrate",
+];
+const BITRATE_FIELDS = [
+	{ key: "minBitrate", label: "Min" },
+	{ key: "targetBitrate", label: "Target" },
+	{ key: "maxBitrate", label: "Max" },
 ];
 
-const QUALITY_FIELDS = [
-	{ key: "CustomResolution", label: "Resolution (px)", min: 1 },
-	{ key: "CustomFPS", label: "FPS", min: 1 },
-	{ key: "minBitrate", label: "Min bitrate (kbps)", min: -1 },
-	{ key: "targetBitrate", label: "Target bitrate (kbps)", min: -1 },
-	{ key: "maxBitrate", label: "Max bitrate (kbps)", min: -1 },
-	{ key: "voiceBitrate", label: "Voice bitrate (kbps)", min: -1 },
-];
+const fieldId = (key) => `streamtweaks-quality-${key}`;
 
-const LABEL_STYLE = {
-	fontSize: "12px",
-	fontWeight: 600,
-	color: "var(--text-muted)",
-	textTransform: "uppercase",
-};
+// Styles for the quality modal. Colours come from Discord's theme variables (with fallbacks),
+// so the modal follows the client theme and custom themes such as ClearVision.
+const STYLES = `
+.streamtweaks-quality {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	padding: 4px 8px 8px 0;
+	color: var(--text-default, var(--text-normal, #dbdee1));
+	font-size: 14px;
+	line-height: 18px;
+}
+.streamtweaks-section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.streamtweaks-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.streamtweaks-label {
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	color: var(--text-muted, #949ba4);
+}
+.streamtweaks-segmented {
+	display: flex;
+	gap: 2px;
+	padding: 3px;
+	border-radius: var(--radius-sm, 8px);
+	background: var(--background-mod-subtle, rgba(78, 80, 88, 0.3));
+	border: 1px solid var(--border-subtle, transparent);
+}
+.streamtweaks-segment {
+	flex: 1 1 0;
+	min-width: 0;
+	padding: 6px 2px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--interactive-text-default, var(--interactive-normal, #b5bac1));
+	font: inherit;
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color 0.15s ease, color 0.15s ease;
+}
+.streamtweaks-segment:hover {
+	background: var(--interactive-background-hover, var(--background-modifier-hover, rgba(78, 80, 88, 0.3)));
+	color: var(--interactive-text-hover, var(--interactive-hover, #dbdee1));
+}
+.streamtweaks-segment[aria-checked="true"] {
+	background: var(--brand-500, #5865f2);
+	color: var(--white, #fff);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.streamtweaks-segment:focus-visible {
+	outline: 2px solid var(--focus-primary, var(--brand-500, #5865f2));
+	outline-offset: 1px;
+}
+.streamtweaks-input {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	box-sizing: border-box;
+	height: 38px;
+	padding: 0 10px;
+	border-radius: var(--radius-sm, 8px);
+	background: var(--input-background-default, var(--input-background, rgba(0, 0, 0, 0.25)));
+	border: 1px solid var(--input-border-default, var(--border-subtle, transparent));
+	cursor: text;
+	transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+.streamtweaks-input:focus-within {
+	border-color: var(--brand-500, #5865f2);
+}
+.streamtweaks-input.is-compact {
+	width: 100px;
+	height: 32px;
+}
+.streamtweaks-input.is-disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+.streamtweaks-input input {
+	flex: 1 1 auto;
+	width: 100%;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: var(--text-default, var(--text-normal, #dbdee1));
+	font: inherit;
+	font-size: 15px;
+	font-variant-numeric: tabular-nums;
+}
+.streamtweaks-input input:disabled {
+	cursor: not-allowed;
+}
+.streamtweaks-input input::placeholder {
+	color: var(--text-muted, #949ba4);
+}
+.streamtweaks-suffix {
+	flex: none;
+	color: var(--text-muted, #949ba4);
+	font-size: 13px;
+	user-select: none;
+}
+.streamtweaks-card {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px 14px;
+	border-radius: var(--radius-md, 12px);
+	background: var(--background-mod-subtle, rgba(78, 80, 88, 0.16));
+	border: 1px solid var(--border-subtle, transparent);
+}
+.streamtweaks-card-title {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--text-strong, var(--header-primary, #f2f3f5));
+}
+.streamtweaks-hint {
+	margin-top: 2px;
+	font-size: 13px;
+	line-height: 16px;
+	color: var(--text-muted, #949ba4);
+}
+.streamtweaks-fields {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 10px;
+}
+.streamtweaks-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.streamtweaks-fields.is-disabled .streamtweaks-label {
+	opacity: 0.5;
+}
+.streamtweaks-note {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 12px;
+	border-radius: var(--radius-sm, 8px);
+	background: var(--background-feedback-info, rgba(88, 101, 242, 0.12));
+	font-size: 13px;
+	line-height: 18px;
+}
+.streamtweaks-note svg {
+	flex: none;
+	margin-top: 1px;
+	color: var(--icon-feedback-info, var(--text-feedback-info, var(--brand-500, #5865f2)));
+}
+`;
+
+// Segmented button group; exactly one option is highlighted, or none for a typed-in value.
+function SegmentedControl({ options, value, onChange, label }) {
+	return h(
+		"div",
+		{ className: "streamtweaks-segmented", role: "radiogroup", "aria-label": label },
+		options.map((option) =>
+			h(
+				"button",
+				{
+					key: option.value,
+					type: "button",
+					role: "radio",
+					"aria-checked": option.value === value,
+					className: "streamtweaks-segment",
+					onClick: () => onChange(option.value),
+				},
+				option.label
+			)
+		)
+	);
+}
+
+// Digits-only text field with a unit. With `optional`, an empty field means -1 (Discord's default).
+// Input that is incomplete or below `min` is not committed and is reverted when the field loses focus.
+function NumberField({ id, value, onChange, min = 0, optional = false, suffix, compact, disabled, label }) {
+	const format = (v) => (optional && v < 0 ? "" : String(v));
+	const parse = (text) => (text === "" ? (optional ? -1 : NaN) : Number(text));
+	const [text, setText] = React.useState(() => format(value));
+
+	// follow changes made outside the field (segment clicks)
+	React.useEffect(() => {
+		setText((prev) => (parse(prev) === value ? prev : format(value)));
+	}, [value]);
+
+	const handleChange = (event) => {
+		const next = String(event?.target?.value ?? "").replace(/\D/g, "").slice(0, 6);
+		setText(next);
+		const number = parse(next);
+		if (number === -1 || (Number.isFinite(number) && number >= min)) onChange(number);
+	};
+
+	const className = ["streamtweaks-input", compact && "is-compact", disabled && "is-disabled"]
+		.filter(Boolean)
+		.join(" ");
+
+	return h(
+		"label",
+		{ className },
+		h("input", {
+			id,
+			type: "text",
+			inputMode: "numeric",
+			autoComplete: "off",
+			spellCheck: false,
+			placeholder: optional ? "Auto" : "",
+			"aria-label": label,
+			value: text,
+			disabled,
+			onChange: handleChange,
+			onBlur: () => setText(format(value)),
+		}),
+		suffix && h("span", { className: "streamtweaks-suffix" }, suffix)
+	);
+}
+
+const InfoIcon = () =>
+	h(
+		"svg",
+		{ xmlns: "http://www.w3.org/2000/svg", width: 16, height: 16, viewBox: "0 0 24 24", "aria-hidden": true },
+		h("path", {
+			fill: "currentColor",
+			d: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z",
+		})
+	);
 
 function QualityModalContent({ draft }) {
 	const [values, setValues] = React.useState(() => ({ ...draft }));
-	// bumping this remounts the number inputs after a preset is picked
-	const [revision, setRevision] = React.useState(0);
 
-	const update = (patch, remount = false) => {
+	const update = (patch) => {
 		Object.assign(draft, patch);
 		setValues((prev) => ({ ...prev, ...patch }));
-		if (remount) setRevision((r) => r + 1);
 	};
+	const bind = (key) => ({ id: fieldId(key), value: values[key], onChange: (v) => update({ [key]: v }) });
+	const bitrateOff = !values.CustomBitrateEnabled;
+
+	const pickerSection = (key, label, suffix, options) =>
+		h(
+			"section",
+			{ className: "streamtweaks-section" },
+			h(
+				"div",
+				{ className: "streamtweaks-row" },
+				h("label", { className: "streamtweaks-label", htmlFor: fieldId(key) }, label),
+				h(NumberField, { ...bind(key), min: 1, suffix, compact: true, label })
+			),
+			h(SegmentedControl, { label, options, value: values[key], onChange: (v) => update({ [key]: v }) })
+		);
 
 	return h(
 		"div",
-		{ style: { display: "flex", flexDirection: "column", gap: "16px" } },
+		{ className: "streamtweaks-quality" },
+		pickerSection("CustomResolution", "Resolution", "p", RESOLUTION_OPTIONS),
+		pickerSection("CustomFPS", "Frame rate", "FPS", FPS_OPTIONS),
 		h(
-			"div",
-			{ style: { display: "flex", flexWrap: "wrap", gap: "8px" } },
-			QUALITY_PRESETS.map((preset) =>
-				h(Components.Button, { key: preset.label, onClick: () => update(preset.values, true) }, preset.label)
+			"section",
+			{ className: "streamtweaks-card" },
+			h(
+				"div",
+				{ className: "streamtweaks-row" },
+				h(
+					"div",
+					null,
+					h("div", { className: "streamtweaks-card-title" }, "Custom bitrate"),
+					h("div", { className: "streamtweaks-hint" }, "Streams and camera. Empty = Discord's default.")
+				),
+				h(Components.SwitchInput, {
+					id: fieldId("CustomBitrateEnabled"),
+					ariaLabel: "Custom bitrate",
+					value: values.CustomBitrateEnabled,
+					onChange: (v) => update({ CustomBitrateEnabled: Boolean(v) }),
+				})
+			),
+			h(
+				"div",
+				{ className: bitrateOff ? "streamtweaks-fields is-disabled" : "streamtweaks-fields" },
+				BITRATE_FIELDS.map((field) =>
+					h(
+						"div",
+						{ key: field.key, className: "streamtweaks-field" },
+						h("label", { className: "streamtweaks-label", htmlFor: fieldId(field.key) }, field.label),
+						h(NumberField, {
+							...bind(field.key),
+							optional: true,
+							suffix: "kbps",
+							disabled: bitrateOff,
+							label: `${field.label} bitrate`,
+						})
+					)
+				)
+			)
+		),
+		h(
+			"section",
+			{ className: "streamtweaks-card" },
+			h(
+				"div",
+				{ className: "streamtweaks-row" },
+				h(
+					"div",
+					null,
+					h("label", { className: "streamtweaks-card-title", htmlFor: fieldId("voiceBitrate") }, "Voice bitrate"),
+					h("div", { className: "streamtweaks-hint" }, "Can't exceed the channel's limit.")
+				),
+				h(NumberField, { ...bind("voiceBitrate"), optional: true, suffix: "kbps", compact: true, label: "Voice bitrate" })
 			)
 		),
 		h(
 			"div",
-			{ style: { display: "flex", alignItems: "center", justifyContent: "space-between" } },
-			h("span", { style: LABEL_STYLE }, "Custom bitrate"),
-			h(Components.SwitchInput, {
-				value: values.CustomBitrateEnabled,
-				onChange: (v) => update({ CustomBitrateEnabled: v }),
-			})
-		),
-		h(
-			"div",
-			{ style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "12px" } },
-			QUALITY_FIELDS.map((field) =>
-				h(
-					"div",
-					{ key: field.key, style: { display: "flex", flexDirection: "column", gap: "4px" } },
-					h("span", { style: LABEL_STYLE }, field.label),
-					h(Components.NumberInput, {
-						key: `${field.key}-${revision}`,
-						value: values[field.key],
-						min: field.min,
-						onChange: (v) => update({ [field.key]: Number(v) }),
-					})
-				)
+			{ className: "streamtweaks-note" },
+			h(InfoIcon),
+			h(
+				"span",
+				null,
+				"Bitrate changes apply to an active stream right away. FPS above 60 needs a screen that refreshes that fast and a GPU that can encode it."
 			)
 		)
 	);
@@ -468,22 +754,14 @@ function QualityModalContent({ draft }) {
 
 function openQualityModal(forceQuality) {
 	const current = Settings.all();
-	const draft = { CustomBitrateEnabled: current.CustomBitrateEnabled };
-	for (const { key } of QUALITY_FIELDS) draft[key] = current[key];
+	const draft = {};
+	for (const key of QUALITY_KEYS) draft[key] = current[key];
 
-	UI.showConfirmationModal(
-		"Stream quality settings",
-		[
-			h(QualityModalContent, { draft }),
-			"Bitrate: -1 = Discord's default. Bitrate changes are applied to an active stream as soon as you click **Apply**. " +
-				"FPS above 60 only helps if the captured screen refreshes that fast and your GPU can encode it.",
-		],
-		{
-			confirmText: "Apply",
-			cancelText: "Cancel",
-			onConfirm: () => applyQuality(draft, forceQuality),
-		}
-	);
+	UI.showConfirmationModal("Stream quality", h(QualityModalContent, { draft }), {
+		confirmText: "Apply",
+		cancelText: "Cancel",
+		onConfirm: () => applyQuality(draft, forceQuality),
+	});
 }
 
 function applyQuality(draft, forceQuality) {
@@ -845,6 +1123,8 @@ module.exports = class StreamTweaks {
 		this.controller = new AbortController();
 		const { signal } = this.controller;
 
+		api.DOM.addStyle(STYLES);
+
 		for (const patch of PATCHES) {
 			patchStatus[patch.id] = { state: "pending" };
 			Promise.resolve()
@@ -869,6 +1149,7 @@ module.exports = class StreamTweaks {
 		clearTimeout(this.updateTimer);
 		this.unpatchContextMenu?.();
 		api.Patcher.unpatchAll();
+		api.DOM.removeStyle();
 	}
 
 	getSettingsPanel() {
